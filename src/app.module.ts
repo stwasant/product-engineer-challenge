@@ -14,6 +14,22 @@ import { Order } from './orders/order.entity';
 import { OrderItem } from './orders/order-item.entity';
 import { Category } from './products/category.entity';
 
+interface RedisEventSource {
+  on(
+    event: string,
+    listener: (...arguments_: unknown[]) => void,
+  ): RedisEventSource;
+  quit(): Promise<unknown>;
+}
+
+interface LegacyRedisStore {
+  get<Value>(key: string): Promise<Value | undefined>;
+  set(key: string, value: unknown, ttl?: number): Promise<void>;
+  del(key: string): Promise<void>;
+  reset(): Promise<void>;
+  client: RedisEventSource;
+}
+
 @Module({
   imports: [
     ConfigModule.forRoot(),
@@ -29,14 +45,37 @@ import { Category } from './products/category.entity';
     }),
     CacheModule.registerAsync({
       isGlobal: true,
-      useFactory: async () => ({
-        store: await redisStore({
+      useFactory: async () => {
+        const store = (await redisStore({
           host: process.env.REDIS_HOST || 'localhost',
           port: parseInt(process.env.REDIS_PORT || '6379', 10),
-          db: 0,
+          db: parseInt(process.env.REDIS_DB || '1', 10),
           ttl: 60000,
-        }),
-      }),
+        })) as unknown as LegacyRedisStore;
+
+        return {
+          stores: {
+            opts: {},
+            get: async (key: string) => store.get(key),
+            set: async (key: string, value: unknown, ttl?: number) => {
+              await store.set(key, value, ttl);
+            },
+            delete: async (key: string) => {
+              await store.del(key);
+              return true;
+            },
+            clear: async () => {
+              await store.reset();
+            },
+            disconnect: async () => {
+              await store.client.quit();
+            },
+            on: (event: string, listener: (...arguments_: unknown[]) => void) =>
+              store.client.on(event, listener),
+          },
+          ttl: 60000,
+        };
+      },
     }),
     UsersModule,
     ProductsModule,
